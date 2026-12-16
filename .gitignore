@@ -1,0 +1,10 @@
+data/
+input/
+*.pdf
+*.db
+*.db-shm
+*.db-wal
+.env
+bin/
+ums-schedule-api
+input/

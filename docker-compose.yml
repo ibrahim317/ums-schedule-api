@@ -1,0 +1,25 @@
+services:
+  ums-schedule-api:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      DB_PATH: "/data/schedule.db"
+      ADMIN_API_KEY: "${ADMIN_API_KEY:?ADMIN_API_KEY is required}"
+      DEFAULT_TIMEZONE: "${DEFAULT_TIMEZONE:-Africa/Cairo}"
+      RETENTION_DAYS: "${RETENTION_DAYS:-7}"
+      CLEANUP_INTERVAL: "${CLEANUP_INTERVAL:-1h}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-*}"
+      RL_PAIR_BURST: "${RL_PAIR_BURST:-3}"
+      RL_PAIR_REFILL_SECONDS: "${RL_PAIR_REFILL_SECONDS:-120}"
+      RL_IP_MAX_DISTINCT_IDS: "${RL_IP_MAX_DISTINCT_IDS:-15}"
+      RL_IP_MAX_REQUESTS: "${RL_IP_MAX_REQUESTS:-40}"
+      RL_IP_WINDOW_SECONDS: "${RL_IP_WINDOW_SECONDS:-900}"
+    volumes:
+      - schedule_data:/data
+
+volumes:
+  schedule_data:

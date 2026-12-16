@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UMS Schedule API — Admin Back Office</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Auth Gate -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-badge">UMS SCHEDULE API</div>
+      <h1>Back-Office Admin</h1>
+      <p class="muted">Enter your <code>ADMIN_API_KEY</code> to manage schedules, ingest batches, and inspect student timelines.</p>
+      <form id="auth-form">
+        <label for="api-key-input">Admin API Key</label>
+        <input id="api-key-input" type="password" autocomplete="current-password" placeholder="Paste ADMIN_API_KEY..." required />
+        <div id="auth-error" class="alert error hidden"></div>
+        <button type="submit" class="btn primary full">Unlock Dashboard</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Dashboard -->
+  <div id="app-screen" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-dot"></span>
+        <div>
+          <div class="topbar-title">UMS Schedule Back Office</div>
+          <div class="topbar-sub" id="meta-subtitle">Loading...</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-refresh-all" class="btn ghost sm">Refresh</button>
+        <button id="btn-purge" class="btn ghost sm" title="Purge events older than retention window">Run 7-Day Cleanup</button>
+        <button id="btn-logout" class="btn danger-ghost sm">Lock</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- Stats Strip -->
+      <section class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Active Events</div>
+          <div class="stat-value" id="stat-active">—</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Cancelled</div>
+          <div class="stat-value warn" id="stat-cancelled">—</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Student Assignments</div>
+          <div class="stat-value" id="stat-assignments">—</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Unique Students</div>
+          <div class="stat-value accent" id="stat-students">—</div>
+        </div>
+      </section>
+
+      <!-- Tabs -->
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="ingest">Ingest Batch</button>
+        <button class="tab-btn" data-tab="events">Events Manager</button>
+        <button class="tab-btn" data-tab="student">Student Inspector</button>
+      </nav>
+
+      <!-- Global Toast -->
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: INGEST -->
+      <section id="tab-ingest" class="tab-panel active">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Ingest Schedule Batch (JSON)</h2>
+              <p class="muted">Upload or paste a pre-processed JSON batch. Always run <strong>Dry Run</strong> first to preview diffs and catch invalid student IDs.</p>
+            </div>
+            <div class="btn-row">
+              <label class="btn ghost sm file-btn">
+                Load .json File
+                <input id="ingest-file" type="file" accept=".json,application/json" hidden />
+              </label>
+              <button id="btn-sample" class="btn ghost sm">Load Sample</button>
+              <button id="btn-format" class="btn ghost sm">Format JSON</button>
+            </div>
+          </div>
+
+          <div id="drop-zone" class="drop-zone">
+            <textarea id="ingest-json" spellcheck="false" placeholder='{"events": [...]}'></textarea>
+          </div>
+
+          <div class="actions-bar">
+            <button id="btn-dry-run" class="btn secondary">Validate (Dry Run)</button>
+            <button id="btn-publish" class="btn primary">Publish Batch</button>
+          </div>
+
+          <div id="ingest-result" class="ingest-result hidden"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: EVENTS MANAGER -->
+      <section id="tab-events" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header wrap">
+            <h2>All Events</h2>
+            <div class="filters">
+              <input id="filter-q" type="search" placeholder="Search title, course, id, location..." />
+              <select id="filter-type">
+                <option value="">All Types</option>
+                <option value="quiz">Quiz</option>
+                <option value="midterm">Midterm</option>
+                <option value="final">Final</option>
+                <option value="practical">Practical</option>
+                <option value="discussion">Discussion</option>
+                <option value="deadline">Deadline</option>
+                <option value="other">Other</option>
+              </select>
+              <select id="filter-status">
+                <option value="">All Status</option>
+                <option value="active">Active</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+              <input id="filter-year" type="text" placeholder="Year tag (e.g. 2023)" class="year-input" />
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Type</th>
+                  <th>Starts At</th>
+                  <th>Details</th>
+                  <th>Students</th>
+                  <th>Status</th>
+                  <th class="right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody">
+                <tr><td colspan="7" class="empty-cell">Loading events...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: STUDENT INSPECTOR -->
+      <section id="tab-student" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Student Schedule Inspector</h2>
+              <p class="muted">Preview the exact resolved events a student receives from the public API (bypasses rate limits).</p>
+            </div>
+          </div>
+
+          <form id="student-lookup-form" class="lookup-form">
+            <input id="student-id-input" type="text" placeholder="Enter Student ID (e.g. 2023170008)" required />
+            <button type="submit" class="btn primary">Inspect</button>
+          </form>
+
+          <div id="student-result" class="hidden"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Edit Event Modal -->
+  <div id="edit-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="edit-modal"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Edit Event <code id="edit-event-id-label"></code></h3>
+        <button class="icon-btn" data-close="edit-modal">&times;</button>
+      </div>
+      <form id="edit-form" class="modal-body">
+        <input type="hidden" id="edit-id" />
+        <div class="form-grid">
+          <label>Title <input id="edit-title" type="text" required /></label>
+          <label>Type
+            <select id="edit-type">
+              <option value="quiz">quiz</option>
+              <option value="midterm">midterm</option>
+              <option value="final">final</option>
+              <option value="practical">practical</option>
+              <option value="discussion">discussion</option>
+              <option value="deadline">deadline</option>
+              <option value="other">other</option>
+            </select>
+          </label>
+          <label>Course <input id="edit-course" type="text" /></label>
+          <label>Year Tag <input id="edit-year-tag" type="text" placeholder="e.g. 2023" /></label>
+          <label>Starts At (ISO or YYYY-MM-DD HH:MM) <input id="edit-starts-at" type="text" required /></label>
+          <label>Ends At (optional) <input id="edit-ends-at" type="text" /></label>
+          <label>Location <input id="edit-location" type="text" /></label>
+          <label>Committee <input id="edit-committee" type="text" /></label>
+          <label>Section <input id="edit-section" type="text" /></label>
+          <label>Status
+            <select id="edit-status">
+              <option value="active">active</option>
+              <option value="cancelled">cancelled</option>
+            </select>
+          </label>
+        </div>
+        <label class="full-field">Notes <textarea id="edit-notes" rows="3"></textarea></label>
+        <div id="edit-error" class="alert error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn ghost" data-close="edit-modal">Cancel</button>
+          <button type="submit" class="btn primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Event Assignments Modal -->
+  <div id="assignments-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="assignments-modal"></div>
+    <div class="modal-card wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="assign-modal-title">Event Students</h3>
+          <div class="muted small" id="assign-modal-sub"></div>
+        </div>
+        <button class="icon-btn" data-close="assignments-modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input id="assign-search" type="search" placeholder="Filter by student ID, seat, committee, section..." style="margin-bottom: 12px;" />
+        <div class="table-wrap max-h">
+          <table>
+            <thead>
+              <tr>
+                <th>Student ID</th>
+                <th>Time Override</th>
+                <th>Location</th>
+                <th>Committee</th>
+                <th>Seat</th>
+                <th>Section</th>
+                <th>Note</th>
+                <th class="right">Remove</th>
+              </tr>
+            </thead>
+            <tbody id="assign-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
