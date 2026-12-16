@@ -3,9 +3,12 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/ibrahim317/ums-schedule-api/internal/auth"
 	"github.com/ibrahim317/ums-schedule-api/internal/domain"
@@ -155,6 +158,110 @@ func (h *Handler) handleAdminPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"purged_rows": deleted,
+	})
+}
+
+func (h *Handler) handleAdminExportSQLite(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.ActorFromContext(r.Context())
+
+	tmp, err := os.CreateTemp("", "ums-backup-*.sqlite")
+	if err != nil {
+		h.logger.Error("create backup temp file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "backup_failed", "failed to allocate temporary backup file")
+		return
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := h.svc.ExportSQLite(r.Context(), tmpPath, actor); err != nil {
+		h.writeServiceErr(w, err)
+		return
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		h.logger.Error("open backup file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "backup_failed", "failed to read backup file")
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	stat, err := f.Stat()
+	if err != nil {
+		h.logger.Error("stat backup file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "backup_failed", "failed to stat backup file")
+		return
+	}
+
+	filename := fmt.Sprintf("ums-schedule-%s.sqlite", time.Now().In(h.cfg.Location).Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/x-sqlite3")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, filename, stat.ModTime(), f)
+}
+
+func (h *Handler) handleAdminImportSQLite(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.ActorFromContext(r.Context())
+
+	maxBytes := h.cfg.MaxIngestBodyBytes
+	if maxBytes < 50<<20 {
+		maxBytes = 50 << 20
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+
+	var src io.Reader = r.Body
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if err := r.ParseMultipartForm(16 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_upload", "failed to parse multipart upload: "+err.Error())
+			return
+		}
+		if r.MultipartForm != nil {
+			defer func() { _ = r.MultipartForm.RemoveAll() }()
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing_file", "multipart form field 'file' is required")
+			return
+		}
+		defer func() { _ = f.Close() }()
+		src = f
+	}
+
+	tmp, err := os.CreateTemp("", "ums-import-*.sqlite")
+	if err != nil {
+		h.logger.Error("create import temp file failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "import_failed", "failed to allocate temporary import file")
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	written, copyErr := io.Copy(tmp, src)
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		writeError(w, http.StatusBadRequest, "invalid_upload", "failed to read uploaded file: "+copyErr.Error())
+		return
+	}
+	if closeErr != nil {
+		writeError(w, http.StatusInternalServerError, "import_failed", "failed to write uploaded file")
+		return
+	}
+	if written == 0 {
+		writeError(w, http.StatusBadRequest, "empty_upload", "uploaded file is empty")
+		return
+	}
+
+	eventsCount, assignmentsCount, err := h.svc.ImportSQLite(r.Context(), tmpPath, actor)
+	if err != nil {
+		h.writeServiceErr(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"imported":    true,
+		"events":      eventsCount,
+		"assignments": assignmentsCount,
 	})
 }
 

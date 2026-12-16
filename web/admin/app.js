@@ -130,6 +130,74 @@
     }
   });
 
+  $('btn-backup-sqlite').addEventListener('click', async () => {
+    const btn = $('btn-backup-sqlite');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/admin/v1/backup/sqlite', {
+        headers: { 'Authorization': `Bearer ${apiKey}` }
+      });
+      if (res.status === 401) {
+        lockDashboard('Session expired or invalid API key.');
+        return;
+      }
+      if (!res.ok) {
+        const txt = await res.text();
+        showToast(`Backup failed: ${txt || res.status}`);
+        return;
+      }
+      const disp = res.headers.get('Content-Disposition') || '';
+      const m = disp.match(/filename="([^"]+)"/);
+      const filename = m ? m[1] : `ums-schedule-backup.sqlite`;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Downloaded ${filename}`);
+    } catch (err) {
+      showToast(`Backup failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('import-sqlite-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!confirm(`Import "${file.name}"?\n\nThis will REPLACE all current events and student assignments in this database.`)) {
+      return;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    showToast(`Importing ${file.name}...`);
+    try {
+      const res = await fetch('/admin/v1/import/sqlite', {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${apiKey}` },
+        body: form
+      });
+      if (res.status === 401) {
+        lockDashboard('Session expired or invalid API key.');
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(`Import failed: ${data.message || res.status}`);
+        return;
+      }
+      showToast(`Imported ${data.events} event(s) and ${data.assignments} assignment(s)`);
+      await refreshAll();
+    } catch (err) {
+      showToast(`Import failed: ${err.message}`);
+    }
+  });
+
   // --- Ingest ---
   const sampleBatch = {
     events: [

@@ -34,6 +34,11 @@
       </div>
       <div class="topbar-actions">
         <button id="btn-refresh-all" class="btn ghost sm">Refresh</button>
+        <button id="btn-backup-sqlite" class="btn ghost sm" title="Download a consistent .sqlite database backup">Backup .sqlite</button>
+        <label class="btn ghost sm file-btn" title="Replace database from a .sqlite backup file">
+          Import .sqlite
+          <input id="import-sqlite-file" type="file" accept=".sqlite,.db,.sqlite3,application/x-sqlite3,application/octet-stream" hidden />
+        </label>
         <button id="btn-purge" class="btn ghost sm" title="Purge events older than retention window">Run 7-Day Cleanup</button>
         <button id="btn-logout" class="btn danger-ghost sm">Lock</button>
       </div>

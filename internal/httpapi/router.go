@@ -62,6 +62,8 @@ func NewRouter(cfg config.Config, svc *service.ScheduleService, limiter *PublicR
 	adminMux.HandleFunc("GET /admin/v1/students/{student_id}", h.handleAdminInspectStudent)
 	adminMux.HandleFunc("GET /admin/v1/stats", h.handleAdminStats)
 	adminMux.HandleFunc("POST /admin/v1/maintenance/purge", h.handleAdminPurge)
+	adminMux.HandleFunc("GET /admin/v1/backup/sqlite", h.handleAdminExportSQLite)
+	adminMux.HandleFunc("POST /admin/v1/import/sqlite", h.handleAdminImportSQLite)
 
 	mux.Handle("/admin/v1/", h.auth.Middleware(adminMux))
 
@@ -105,7 +107,7 @@ func (h *Handler) corsMiddleware(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, If-None-Match")
-			w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After, Content-Disposition")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
 

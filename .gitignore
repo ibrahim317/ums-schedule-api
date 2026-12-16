@@ -8,3 +8,5 @@ input/
 bin/
 ums-schedule-api
 input/
+__pycache__/
+*.pyc

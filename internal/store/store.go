@@ -8,7 +8,10 @@ import (
 	"github.com/ibrahim317/ums-schedule-api/internal/domain"
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound        = errors.New("not found")
+	ErrInvalidDatabase = errors.New("invalid sqlite database")
+)
 
 // PreparedIngestEvent holds a fully validated event and its deduplicated assignments ready to persist.
 type PreparedIngestEvent struct {
@@ -37,4 +40,8 @@ type Store interface {
 	ListEvents(ctx context.Context, filter domain.EventFilter, retentionDays int) ([]domain.EventSummary, error)
 	GetEventDetail(ctx context.Context, eventID string, retentionDays int) (*domain.EventDetail, error)
 	GetStats(ctx context.Context) (activeEvents, cancelledEvents, totalAssignments, uniqueStudents int, err error)
+
+	// SQLite backup & restore
+	ExportSQLite(ctx context.Context, destPath string) error
+	ImportSQLite(ctx context.Context, srcPath string) (eventsCount, assignmentsCount int, err error)
 }

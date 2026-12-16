@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -396,5 +397,102 @@ func TestStrictTwoTierRateLimiting(t *testing.T) {
 	otherIP := map[string]string{"X-Real-IP": "198.51.100.99"}
 	if rec := env.do(http.MethodGet, "/v1/students/2023170004/events", nil, otherIP); rec.Code != http.StatusOK {
 		t.Fatalf("different IP got %d, want 200", rec.Code)
+	}
+}
+
+func TestSQLiteBackupAndImport(t *testing.T) {
+	env := newTestEnv(t, nil)
+
+	// 1. Seed data
+	batch := domain.IngestBatch{
+		Events: []domain.IngestEvent{
+			{
+				ID:       "2026-t1-db-test",
+				Title:    "DB Backup Test",
+				Type:     "quiz",
+				Course:   "Testing",
+				StartsAt: "2026-12-20T10:00:00+02:00",
+				Students: []string{"2023170008", "2023170009"},
+			},
+		},
+	}
+	if rec := env.do(http.MethodPost, "/admin/v1/ingest", batch, env.adminHeaders()); rec.Code != http.StatusOK {
+		t.Fatalf("ingest = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Download SQLite backup
+	bakRec := env.do(http.MethodGet, "/admin/v1/backup/sqlite", nil, env.adminHeaders())
+	if bakRec.Code != http.StatusOK {
+		t.Fatalf("backup = %d: %s", bakRec.Code, bakRec.Body.String())
+	}
+	bakBytes := bakRec.Body.Bytes()
+	if !bytes.HasPrefix(bakBytes, []byte("SQLite format 3\x00")) {
+		t.Fatalf("backup missing SQLite magic header")
+	}
+	if !strings.Contains(bakRec.Header().Get("Content-Disposition"), ".sqlite") {
+		t.Fatalf("missing .sqlite Content-Disposition: %q", bakRec.Header().Get("Content-Disposition"))
+	}
+
+	// 3. Delete event and verify snapshot is empty
+	if rec := env.do(http.MethodDelete, "/admin/v1/events/2026-t1-db-test", nil, env.adminHeaders()); rec.Code != http.StatusOK {
+		t.Fatalf("delete = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodGet, "/v1/students/2023170008/events", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("student get = %d", rec.Code)
+	} else if strings.Contains(rec.Body.String(), "2026-t1-db-test") {
+		t.Fatalf("expected event deleted before restore")
+	}
+
+	// 4. Import backup via multipart/form-data
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	fw, err := mw.CreateFormFile("file", "backup.sqlite")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := fw.Write(bakBytes); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/v1/import/sqlite", &mpBody)
+	req.RemoteAddr = "10.0.0.1:12345"
+	req.Header.Set("Authorization", "Bearer "+env.apiKey)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	impRec := httptest.NewRecorder()
+	env.handler.ServeHTTP(impRec, req)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("import = %d: %s", impRec.Code, impRec.Body.String())
+	}
+	var impResp struct {
+		Imported    bool `json:"imported"`
+		Events      int  `json:"events"`
+		Assignments int  `json:"assignments"`
+	}
+	if err := json.Unmarshal(impRec.Body.Bytes(), &impResp); err != nil {
+		t.Fatalf("decode import resp: %v", err)
+	}
+	if !impResp.Imported || impResp.Events != 1 || impResp.Assignments != 2 {
+		t.Fatalf("unexpected import response: %+v", impResp)
+	}
+
+	// 5. Verify restored event is immediately served by public endpoint
+	if rec := env.do(http.MethodGet, "/v1/students/2023170008/events", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("restored student get = %d", rec.Code)
+	} else if !strings.Contains(rec.Body.String(), "2026-t1-db-test") {
+		t.Fatalf("restored event missing from public student endpoint: %s", rec.Body.String())
+	}
+
+	// 6. Reject invalid sqlite upload without harming existing DB
+	badReq := httptest.NewRequest(http.MethodPost, "/admin/v1/import/sqlite", strings.NewReader("not a sqlite db"))
+	badReq.RemoteAddr = "10.0.0.1:12345"
+	badReq.Header.Set("Authorization", "Bearer "+env.apiKey)
+	badRec := httptest.NewRecorder()
+	env.handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid sqlite import got %d, want 400", badRec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/v1/students/2023170008/events", nil, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "2026-t1-db-test") {
+		t.Fatalf("existing data damaged after invalid import")
 	}
 }

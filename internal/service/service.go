@@ -297,3 +297,34 @@ func (s *ScheduleService) GetStats(ctx context.Context) (domain.Stats, error) {
 		DefaultTimezone:  s.tzName,
 	}, nil
 }
+
+// ExportSQLite writes a consistent backup of the SQLite database to destPath.
+func (s *ScheduleService) ExportSQLite(ctx context.Context, destPath string, actor domain.AdminActor) error {
+	if actor.Role != "superadmin" && len(actor.AllowedYears) > 0 {
+		return ErrForbidden
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.store.ExportSQLite(ctx, destPath)
+}
+
+// ImportSQLite replaces all events and assignments from the SQLite file at srcPath and rebuilds the snapshot.
+func (s *ScheduleService) ImportSQLite(ctx context.Context, srcPath string, actor domain.AdminActor) (int, int, error) {
+	if actor.Role != "superadmin" && len(actor.AllowedYears) > 0 {
+		return 0, 0, ErrForbidden
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	eventsCount, assignmentsCount, err := s.store.ImportSQLite(ctx, srcPath)
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidDatabase) {
+			return 0, 0, &ValidationError{Message: err.Error()}
+		}
+		return 0, 0, err
+	}
+	if err := s.RefreshSnapshot(ctx); err != nil {
+		return eventsCount, assignmentsCount, err
+	}
+	return eventsCount, assignmentsCount, nil
+}

@@ -1,10 +1,12 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -590,6 +592,174 @@ FROM events`).Scan(&activeEvents, &cancelledEvents)
 	err = s.db.QueryRowContext(ctx, `
 SELECT COUNT(*), COUNT(DISTINCT student_id) FROM event_assignments`).Scan(&totalAssignments, &uniqueStudents)
 	return
+}
+
+// ExportSQLite writes a consistent, WAL-consolidated SQLite snapshot to destPath.
+func (s *SQLiteStore) ExportSQLite(ctx context.Context, destPath string) error {
+	// VACUUM INTO fails if the target path already exists.
+	_ = os.Remove(destPath)
+	_, err := s.db.ExecContext(ctx, "VACUUM INTO ?", destPath)
+	return err
+}
+
+type rawEventRow struct {
+	id, title, evType, course, startsAt string
+	startsAtU                           int64
+	endsAt                              sql.NullString
+	endsAtU                             sql.NullInt64
+	location, committee, section, notes string
+	status, yearTag, createdBy          string
+	createdAt, updatedAt                string
+}
+
+type rawAssignmentRow struct {
+	eventID, studentID                  string
+	startsAt                            sql.NullString
+	startsAtU                           sql.NullInt64
+	endsAt                              sql.NullString
+	endsAtU                             sql.NullInt64
+	location, committee, seat, section  string
+	note, updatedAt                     string
+}
+
+// ImportSQLite validates srcPath and atomically replaces all events and assignments from it.
+func (s *SQLiteStore) ImportSQLite(ctx context.Context, srcPath string) (int, int, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return 0, 0, err
+	}
+	magic := make([]byte, 16)
+	_, readErr := io.ReadFull(f, magic)
+	_ = f.Close()
+	if readErr != nil || !bytes.Equal(magic, []byte("SQLite format 3\x00")) {
+		return 0, 0, fmt.Errorf("%w: file is not a SQLite database", store.ErrInvalidDatabase)
+	}
+
+	impDB, err := sql.Open("sqlite", srcPath)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: %v", store.ErrInvalidDatabase, err)
+	}
+	impDB.SetMaxOpenConns(1)
+	defer func() { _ = impDB.Close() }()
+
+	var check string
+	if err := impDB.QueryRowContext(ctx, "PRAGMA quick_check;").Scan(&check); err != nil || check != "ok" {
+		return 0, 0, fmt.Errorf("%w: integrity check failed (%v)", store.ErrInvalidDatabase, err)
+	}
+
+	events, assignments, err := loadRawFromDB(ctx, impDB)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: %v", store.ErrInvalidDatabase, err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM event_assignments"); err != nil {
+		return 0, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM events"); err != nil {
+		return 0, 0, err
+	}
+
+	evStmt, err := tx.PrepareContext(ctx, `
+INSERT INTO events (
+    id, title, type, course, starts_at, starts_at_u, ends_at, ends_at_u,
+    location, committee, section, notes, status, year_tag, created_by, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer evStmt.Close()
+
+	for _, ev := range events {
+		if _, err := evStmt.ExecContext(ctx,
+			ev.id, ev.title, ev.evType, ev.course, ev.startsAt, ev.startsAtU,
+			ev.endsAt, ev.endsAtU, ev.location, ev.committee, ev.section, ev.notes,
+			ev.status, ev.yearTag, ev.createdBy, ev.createdAt, ev.updatedAt,
+		); err != nil {
+			return 0, 0, fmt.Errorf("import event %q: %w", ev.id, err)
+		}
+	}
+
+	aStmt, err := tx.PrepareContext(ctx, `
+INSERT INTO event_assignments (
+    event_id, student_id, starts_at, starts_at_u, ends_at, ends_at_u,
+    location, committee, seat, section, note, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer aStmt.Close()
+
+	for _, a := range assignments {
+		if _, err := aStmt.ExecContext(ctx,
+			a.eventID, a.studentID, a.startsAt, a.startsAtU, a.endsAt, a.endsAtU,
+			a.location, a.committee, a.seat, a.section, a.note, a.updatedAt,
+		); err != nil {
+			return 0, 0, fmt.Errorf("import assignment %q/%q: %w", a.eventID, a.studentID, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return len(events), len(assignments), nil
+}
+
+func loadRawFromDB(ctx context.Context, db *sql.DB) ([]rawEventRow, []rawAssignmentRow, error) {
+	evRows, err := db.QueryContext(ctx, `
+SELECT id, title, type, course, starts_at, starts_at_u, ends_at, ends_at_u,
+       location, committee, section, notes, status, year_tag, created_by, created_at, updated_at
+FROM events`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer evRows.Close()
+
+	var events []rawEventRow
+	for evRows.Next() {
+		var r rawEventRow
+		if err := evRows.Scan(
+			&r.id, &r.title, &r.evType, &r.course, &r.startsAt, &r.startsAtU,
+			&r.endsAt, &r.endsAtU, &r.location, &r.committee, &r.section, &r.notes,
+			&r.status, &r.yearTag, &r.createdBy, &r.createdAt, &r.updatedAt,
+		); err != nil {
+			return nil, nil, err
+		}
+		events = append(events, r)
+	}
+	if err := evRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	aRows, err := db.QueryContext(ctx, `
+SELECT event_id, student_id, starts_at, starts_at_u, ends_at, ends_at_u,
+       location, committee, seat, section, note, updated_at
+FROM event_assignments`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer aRows.Close()
+
+	var assignments []rawAssignmentRow
+	for aRows.Next() {
+		var r rawAssignmentRow
+		if err := aRows.Scan(
+			&r.eventID, &r.studentID, &r.startsAt, &r.startsAtU, &r.endsAt, &r.endsAtU,
+			&r.location, &r.committee, &r.seat, &r.section, &r.note, &r.updatedAt,
+		); err != nil {
+			return nil, nil, err
+		}
+		assignments = append(assignments, r)
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return events, assignments, nil
 }
 
 type scanner interface {
