@@ -1,6 +1,6 @@
 # UMS Schedule API
 
-High-performance Go service providing student exam, quiz, midterm, final, practical, and project discussion schedules for **UMS Frontend v1.4+**.
+High-performance Go service providing student exam, quiz, midterm, final, practical, and project discussion schedules for **UMS Frontend v2.0+**.
 
 Production domain: `https://ums-schedule-api.iaboelsoud.com`
 
