@@ -8,7 +8,10 @@ description: >-
 
 # Feed University Schedules into `ums-schedule-api`
 
-Follow this runbook whenever raw university schedule files are placed in `input/<subject>/`.
+Follow this runbook whenever raw university schedule files are placed in `input/<kind>/<subject>/`:
+- `input/practicals/<subject>/` — Practicals & project discussions (see [AI_GUIDE.md](../../../input/AI_GUIDE.md))
+- `input/finals/<cohort>/` — Final exams master schedule + `students_for_subject/` PDFs (see [AI_GUIDE_FINALS.md](../../../input/AI_GUIDE_FINALS.md))
+- `input/midterms/<subject>/`, `input/quizzes/<subject>/`, `input/inbox/<batch>/` — Other exam types or ad-hoc uploads
 
 > **Privacy Rule (Strict):** NEVER store or send student names (PII) in `notes`, `note`, or any field of `batch.json`. Only send `student_id` and schedule details.
 

@@ -5,6 +5,8 @@ input/
 *.db-shm
 *.db-wal
 .env
+.env.*
+!.env.example
 bin/
 ums-schedule-api
 input/

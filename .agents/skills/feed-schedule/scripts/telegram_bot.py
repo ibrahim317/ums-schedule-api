@@ -55,10 +55,12 @@ PENDING_CAPTION: str = ""
 def load_state() -> dict:
     if STATE_FILE.is_file():
         try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            data.setdefault("kind", None)
+            return data
         except Exception:
             pass
-    return {"conversation_id": None, "folder": None}
+    return {"conversation_id": None, "folder": None, "kind": None}
 
 
 def save_state(state: dict) -> None:
@@ -89,6 +91,33 @@ def send_msg(chat_id: int, text: str, reply_markup: dict | None = None) -> None:
             print(f"[tg sendMessage error] {exc}", flush=True)
 
 
+KIND_ALIASES = {
+    "practical": "practicals",
+    "practicals": "practicals",
+    "discussion": "practicals",
+    "final": "finals",
+    "finals": "finals",
+    "midterm": "midterms",
+    "midterms": "midterms",
+    "quiz": "quizzes",
+    "quizzes": "quizzes",
+    "inbox": "inbox",
+}
+
+
+def detect_kind(hint: str, fallback: str | None = None) -> str:
+    low = hint.lower()
+    if re.search(r"\bfinals?\b", low):
+        return "finals"
+    if re.search(r"\b(practicals?|discussions?)\b", low):
+        return "practicals"
+    if re.search(r"\bmidterms?\b", low):
+        return "midterms"
+    if re.search(r"\bquiz(zes)?\b", low):
+        return "quizzes"
+    return fallback or "inbox"
+
+
 def slugify(name: str) -> str:
     s = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip().lower()).strip("-")
     return s[:64] or f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -98,7 +127,10 @@ def ensure_folder(state: dict, hint: str = "") -> str:
     if state.get("folder"):
         folder = state["folder"]
     else:
-        folder = slugify(hint) if hint else f"inbox-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        kind = state.get("kind") or detect_kind(hint)
+        sub = slugify(hint) if hint else f"inbox-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        folder = f"{kind}/{sub}"
+        state["kind"] = kind
         state["folder"] = folder
         save_state(state)
     (WORKSPACE_DIR / "input" / folder).mkdir(parents=True, exist_ok=True)
@@ -181,8 +213,14 @@ def execute_prompt(chat_id: int, user_prompt: str, is_initial: bool, folder: str
 
         if is_initial and not conv_id:
             target_dir = f"input/{active_folder}/"
+            kind = state.get("kind") or ("finals" if (active_folder or "").startswith("finals/") else "practicals" if (active_folder or "").startswith("practicals/") else "inbox")
+            guide_hint = (
+                "Read `input/AI_GUIDE_FINALS.md` and `input/AI_GUIDE.md` first (this is a FINALS batch). "
+                if kind == "finals"
+                else "Read `input/AI_GUIDE.md` first. "
+            )
             full_prompt = (
-                f"Use the feed-schedule skill. Process all files in `{target_dir}`. "
+                f"Use the feed-schedule skill. {guide_hint}Process all files in `{target_dir}`. "
                 f"User instructions: {user_prompt}\n\n"
                 "IMPORTANT: Parse, validate, check for overlaps/duplicates/calendar mismatches, "
                 "write batch.json, and run ONLY the DRY RUN against $API_URL. "
@@ -240,7 +278,8 @@ def handle_status(chat_id: int) -> None:
     api_url = env.get("API_URL", "(unset)")
     api_key = env.get("ADMIN_API_KEY", "")
     lines = [
-        f"📁 Folder: {state.get('folder') or '(none)'}",
+        f"📂 Kind: {state.get('kind') or '(auto)'}",
+        f"📁 Folder: input/{state.get('folder')}/" if state.get("folder") else "📁 Folder: (none)",
         f"💬 Conversation: {state.get('conversation_id') or '(none)'}",
         f"🤖 Model: {AGY_MODEL} (effort: {AGY_EFFORT})",
         f"🌐 API_URL: {api_url}",
@@ -290,27 +329,49 @@ def handle_message(msg: dict) -> None:
             send_msg(
                 chat_id,
                 "Send or forward schedule files (PDF/XLSX/CSV) with a caption like:\n"
-                "  Intro to Programming practical\n\n"
+                "  Intro to Programming practical\n"
+                "  Level 3 final\n\n"
                 "Or forward multiple files first, then send instructions.\n"
-                "Commands: /new <subject>, /status, /done, /cancel",
+                "Commands:\n"
+                "  /mode <practical|final|midterm|quiz|inbox>\n"
+                "  /new [kind] <name>  (e.g. /new final level3)\n"
+                "  /status, /done, /cancel",
             )
+        elif cmd in ("/mode", "/kind"):
+            k = KIND_ALIASES.get(arg.strip().lower())
+            if not k:
+                send_msg(chat_id, "Usage: /mode <practical|final|midterm|quiz|inbox>")
+            else:
+                with STATE_LOCK:
+                    st = load_state()
+                    st["kind"] = k
+                    save_state(st)
+                send_msg(chat_id, f"📂 Active schedule kind set to: {k}")
         elif cmd == "/new":
             with STATE_LOCK:
                 if DEBOUNCE_TIMER:
                     DEBOUNCE_TIMER.cancel()
                 PENDING_FILES.clear()
                 PENDING_CAPTION = ""
-                folder = slugify(arg) if arg.strip() else f"inbox-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                parts = arg.strip().split(None, 1)
+                if parts and parts[0].lower() in KIND_ALIASES:
+                    kind = KIND_ALIASES[parts[0].lower()]
+                    name = parts[1] if len(parts) > 1 else ""
+                else:
+                    kind = load_state().get("kind") or detect_kind(arg, fallback="inbox")
+                    name = arg.strip()
+                sub = slugify(name) if name else f"inbox-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                folder = f"{kind}/{sub}"
                 (WORKSPACE_DIR / "input" / folder).mkdir(parents=True, exist_ok=True)
-                save_state({"conversation_id": None, "folder": folder})
-            send_msg(chat_id, f"🆕 Started new folder input/{folder}/. Forward your files now.")
+                save_state({"conversation_id": None, "folder": folder, "kind": kind})
+            send_msg(chat_id, f"🆕 Started new folder input/{folder}/ (kind: {kind}). Forward your files now.")
         elif cmd in ("/done", "/reset"):
             with STATE_LOCK:
                 if DEBOUNCE_TIMER:
                     DEBOUNCE_TIMER.cancel()
                 PENDING_FILES.clear()
                 PENDING_CAPTION = ""
-                save_state({"conversation_id": None, "folder": None})
+                save_state({"conversation_id": None, "folder": None, "kind": None})
             send_msg(chat_id, "✅ Cleared active session. Ready for the next subject.")
         elif cmd == "/status":
             handle_status(chat_id)
@@ -362,13 +423,14 @@ def handle_message(msg: dict) -> None:
             folder = state.get("folder")
 
         if not conv_id and not folder:
-            # Treat as raw pasted schedule text in a fresh inbox folder
-            folder = f"text-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            # Treat as raw pasted schedule text in a fresh folder
+            kind = load_state().get("kind") or detect_kind(text, fallback="inbox")
+            folder = f"{kind}/text-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
             dest_dir = WORKSPACE_DIR / "input" / folder
             dest_dir.mkdir(parents=True, exist_ok=True)
             (dest_dir / "message.txt").write_text(text, encoding="utf-8")
             with STATE_LOCK:
-                save_state({"conversation_id": None, "folder": folder})
+                save_state({"conversation_id": None, "folder": folder, "kind": kind})
             send_msg(chat_id, f"📝 Saved message to input/{folder}/message.txt.\n⏳ Running dry-run with {AGY_MODEL}...")
             threading.Thread(target=execute_prompt, args=(chat_id, text, True, folder), daemon=True).start()
         elif not conv_id and folder:
@@ -396,7 +458,7 @@ def handle_callback(cb: dict) -> None:
                 DEBOUNCE_TIMER.cancel()
             PENDING_FILES.clear()
             PENDING_CAPTION = ""
-            save_state({"conversation_id": None, "folder": None})
+            save_state({"conversation_id": None, "folder": None, "kind": None})
         send_msg(chat_id, "✅ Cleared active session. Ready for the next subject.")
 
 
